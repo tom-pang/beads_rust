@@ -3,7 +3,7 @@ use crate::config;
 use crate::error::Result;
 use crate::model::{IssueType, Priority, Status};
 use crate::output::{OutputContext, OutputMode};
-use crate::storage::{ListFilters, SqliteStorage};
+use crate::storage::{ListFilters, PgStorage};
 use rich_rust::prelude::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -37,8 +37,8 @@ pub fn execute(
     ctx: &OutputContext,
 ) -> Result<()> {
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
-    let storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let storage = &storage_ctx.storage;
+    let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
+    let storage = &mut storage_ctx.storage;
 
     let mut filters = ListFilters::default();
     let statuses = parse_statuses(&args.status)?;
@@ -195,7 +195,7 @@ fn parse_priorities(values: &[String]) -> Result<Vec<Priority>> {
 }
 
 fn group_counts(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     issues: &[crate::model::Issue],
     by: CountBy,
 ) -> Result<Vec<CountGroup>> {
@@ -311,7 +311,7 @@ mod tests {
     fn test_group_counts_status() {
         init_logging();
         info!("test_group_counts_status: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let issue1 = make_issue("bd-1", Status::Open, Priority::MEDIUM, IssueType::Task);
         let issue2 = make_issue("bd-2", Status::InProgress, Priority::HIGH, IssueType::Bug);
 
@@ -340,7 +340,7 @@ mod tests {
     fn test_group_counts_label_includes_unlabeled() {
         init_logging();
         info!("test_group_counts_label_includes_unlabeled: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let issue1 = make_issue("bd-1", Status::Open, Priority::MEDIUM, IssueType::Task);
         let issue2 = make_issue("bd-2", Status::Open, Priority::LOW, IssueType::Task);
 

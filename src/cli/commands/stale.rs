@@ -18,8 +18,8 @@ pub fn execute(args: &StaleArgs, cli: &config::CliOverrides, ctx: &OutputContext
     }
 
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
-    let storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let storage = &storage_ctx.storage;
+    let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
+    let storage = &mut storage_ctx.storage;
 
     let statuses = if args.status.is_empty() {
         vec![Status::Open, Status::InProgress]

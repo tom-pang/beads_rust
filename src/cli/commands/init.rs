@@ -1,7 +1,6 @@
 use crate::error::{BeadsError, Result};
 use crate::output::{OutputContext, OutputMode};
-use crate::storage::SqliteStorage;
-use crate::util::db_path;
+use crate::storage::PgStorage;
 use rich_rust::prelude::*;
 use std::fs;
 use std::path::Path;
@@ -23,11 +22,9 @@ pub fn execute(
 
     let mut created_dir = false;
     if beads_dir.exists() {
-        // Check if DB exists (in cache dir if BEADS_CACHE_DIR is set)
-        let effective_db_path = db_path(&beads_dir);
-        if effective_db_path.exists() && !force {
+        if !force {
             return Err(BeadsError::AlreadyInitialized {
-                path: effective_db_path,
+                path: beads_dir.clone(),
             });
         }
     } else {
@@ -35,16 +32,12 @@ pub fn execute(
         created_dir = true;
     }
 
-    let effective_db_path = db_path(&beads_dir);
-    let db_existed = effective_db_path.exists();
+    let db_existed = false;
 
-    // Ensure cache directory exists if using BEADS_CACHE_DIR
-    if let Some(parent) = effective_db_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    // Initialize DB (creates file and applies schema)
-    let mut storage = SqliteStorage::open(&effective_db_path)?;
+    // Resolve database URL and connect (creates schema if needed)
+    let metadata = crate::config::Metadata::load(&beads_dir).unwrap_or_default();
+    let database_url = crate::config::resolve_database_url_public(&beads_dir, &metadata, None);
+    let mut storage = PgStorage::connect(&database_url)?;
 
     // Set prefix in config table if provided, otherwise derive from directory name
     // Normalize to lowercase since ID validation requires lowercase prefixes
@@ -339,7 +332,7 @@ mod tests {
 
         // Verify prefix was stored
         let db_path = temp_dir.path().join(".beads/beads.db");
-        let storage = SqliteStorage::open(&db_path).unwrap();
+        let storage = PgStorage::open(&db_path).unwrap();
         let prefix = storage.get_config("issue_prefix").unwrap();
         assert_eq!(prefix, Some("test".to_string()));
         info!("test_init_with_prefix: assertions passed");
@@ -395,7 +388,7 @@ mod tests {
 
         // Verify new prefix
         let db_path = temp_dir.path().join(".beads/beads.db");
-        let storage = SqliteStorage::open(&db_path).unwrap();
+        let storage = PgStorage::open(&db_path).unwrap();
         let prefix = storage.get_config("issue_prefix").unwrap();
         assert_eq!(prefix, Some("second".to_string()));
         info!("test_init_force_overwrites_existing: assertions passed");

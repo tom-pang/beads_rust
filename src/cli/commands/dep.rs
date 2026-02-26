@@ -9,7 +9,7 @@ use crate::error::{BeadsError, Result};
 use crate::format::truncate_title;
 use crate::model::DependencyType;
 use crate::output::{OutputContext, OutputMode};
-use crate::storage::SqliteStorage;
+use crate::storage::PgStorage;
 use crate::util::id::{IdResolver, ResolverConfig, find_matching_ids};
 use rich_rust::prelude::*;
 use serde::Serialize;
@@ -30,7 +30,7 @@ pub fn execute(
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
 
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let use_color = config::should_use_color(&config_layer);
     let quiet = cli.quiet.unwrap_or(false);
     let id_config = config::id_config_from_layer(&config_layer);
@@ -117,7 +117,7 @@ struct CyclesResult {
 
 fn dep_add(
     args: &DepAddArgs,
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     actor: &str,
@@ -171,7 +171,8 @@ fn dep_add(
         });
     }
 
-    let added = storage.add_dependency(&issue_id, &depends_on_id, dep_type.as_str(), actor)?;
+    storage.add_dependency(&issue_id, &depends_on_id, &dep_type, actor, None, None)?;
+    let added = true;
 
     if ctx.is_json() || ctx.is_toon() {
         let result = DepActionResult {
@@ -223,7 +224,7 @@ fn dep_add(
 
 fn dep_remove(
     args: &DepRemoveArgs,
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     actor: &str,
@@ -239,7 +240,8 @@ fn dep_remove(
         resolve_issue_id(storage, resolver, all_ids, &args.depends_on)?
     };
 
-    let removed = storage.remove_dependency(&issue_id, &depends_on_id, actor)?;
+    storage.remove_dependency(&issue_id, &depends_on_id, actor)?;
+    let removed = true;
 
     if ctx.is_json() || ctx.is_toon() {
         let result = DepActionResult {
@@ -281,7 +283,7 @@ fn dep_remove(
 #[allow(clippy::too_many_arguments)]
 fn dep_list(
     args: &DepListArgs,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     external_db_paths: &HashMap<String, PathBuf>,
@@ -515,7 +517,7 @@ fn apply_external_dep_list_metadata(
 #[allow(clippy::too_many_lines)]
 fn dep_tree(
     args: &DepTreeArgs,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     external_db_paths: &HashMap<String, PathBuf>,
@@ -603,16 +605,10 @@ fn dep_tree(
             new_path.push(item.id.clone());
 
             // Get dependencies (issues that this one depends on)
-            let mut dependencies = storage.get_dependencies(&item.id)?;
+            let deps = storage.get_dependencies(&item.id)?;
+            let mut dependencies: Vec<String> = deps.into_iter().map(|d| d.depends_on_id).collect();
 
-            // Get full issue details for sorting
-            // This is slightly inefficient (N queries), but necessary for sorting by priority.
-            // Optimization: fetch all at once or accept ID sort.
-            // For now, let's sort by ID to be deterministic, or fetch details.
-            // The original code sorted the FINAL list.
-            // To maintain DFS order with sorted siblings, we must sort here.
-
-            // Let's just sort by ID for stability and speed, priority sorting would require fetching issues.
+            // Sort by ID for stability and speed
             dependencies.sort();
             // Push in reverse order so first item pops first
             for dep_id in dependencies.into_iter().rev() {
@@ -780,7 +776,7 @@ fn parse_external_dep_id(dep_id: &str) -> Option<(String, String)> {
 
 fn dep_cycles(
     _args: &DepCyclesArgs,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     _json: bool,
     ctx: &OutputContext,
 ) -> Result<()> {
@@ -848,15 +844,16 @@ fn render_cycles_rich(ctx: &OutputContext, cycles: &[Vec<String>], count: usize)
 }
 
 fn resolve_issue_id(
-    storage: &SqliteStorage,
+    _storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     input: &str,
 ) -> Result<String> {
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
     resolver
         .resolve(
             input,
-            |id| storage.id_exists(id).unwrap_or(false),
+            |id| id_set.contains(id),
             |hash| find_matching_ids(all_ids, hash),
         )
         .map(|resolved| resolved.id)
@@ -953,7 +950,7 @@ mod tests {
     fn test_add_dependency() {
         init_test_logging();
         info!("test_add_dependency: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue1 = make_test_issue("bd-001", "Issue 1");
         let issue2 = make_test_issue("bd-002", "Issue 2");
@@ -978,7 +975,7 @@ mod tests {
     fn test_remove_dependency() {
         init_test_logging();
         info!("test_remove_dependency: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue1 = make_test_issue("bd-001", "Issue 1");
         let issue2 = make_test_issue("bd-002", "Issue 2");
@@ -1006,7 +1003,7 @@ mod tests {
     fn test_get_dependencies() {
         init_test_logging();
         info!("test_get_dependencies: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue1 = make_test_issue("bd-001", "Issue 1");
         let issue2 = make_test_issue("bd-002", "Issue 2");
@@ -1034,7 +1031,7 @@ mod tests {
     fn test_get_dependents() {
         init_test_logging();
         info!("test_get_dependents: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue1 = make_test_issue("bd-001", "Issue 1");
         let issue2 = make_test_issue("bd-002", "Issue 2");
@@ -1062,7 +1059,7 @@ mod tests {
     fn test_cycle_detection_simple() {
         init_test_logging();
         info!("test_cycle_detection_simple: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue1 = make_test_issue("bd-001", "Issue 1");
         let issue2 = make_test_issue("bd-002", "Issue 2");
@@ -1086,7 +1083,7 @@ mod tests {
     fn test_cycle_detection_transitive() {
         init_test_logging();
         info!("test_cycle_detection_transitive: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue1 = make_test_issue("bd-001", "Issue 1");
         let issue2 = make_test_issue("bd-002", "Issue 2");
@@ -1121,7 +1118,7 @@ mod tests {
     fn test_no_false_positive_cycle() {
         init_test_logging();
         info!("test_no_false_positive_cycle: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue1 = make_test_issue("bd-001", "Issue 1");
         let issue2 = make_test_issue("bd-002", "Issue 2");

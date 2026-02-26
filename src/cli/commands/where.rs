@@ -70,7 +70,7 @@ fn detect_prefix(
     jsonl_path: &Path,
     cli: &config::CliOverrides,
 ) -> Option<String> {
-    if let Ok(storage_ctx) = config::open_storage_with_cli(beads_dir, cli) {
+    if let Ok(mut storage_ctx) = config::open_storage_with_cli(beads_dir, cli) {
         if let Ok(Some(prefix)) = storage_ctx.storage.get_config("issue_prefix") {
             if !prefix.trim().is_empty() {
                 return Some(prefix);

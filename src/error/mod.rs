@@ -39,9 +39,9 @@ pub enum BeadsError {
     #[error("Schema version mismatch: expected {expected}, found {found}")]
     SchemaMismatch { expected: i32, found: i32 },
 
-    /// `SQLite` database error.
+    /// PostgreSQL database error.
     #[error("Database error: {0}")]
-    Database(#[from] fsqlite_error::FrankenError),
+    Database(#[from] postgres::Error),
 
     // === Issue Errors ===
     /// Issue with the specified ID was not found.
@@ -51,6 +51,14 @@ pub enum BeadsError {
     /// Attempted to create an issue with an ID that already exists.
     #[error("Issue ID collision: {id}")]
     IdCollision { id: String },
+
+    /// Attempted to create an issue with a duplicate ID.
+    #[error("Duplicate issue ID: {id}")]
+    DuplicateId { id: String },
+
+    /// Issue is already assigned to someone.
+    #[error("Issue {id} already assigned to {assignee}")]
+    AlreadyAssigned { id: String, assignee: String },
 
     /// Partial ID matches multiple issues.
     #[error("Ambiguous ID '{partial}': matches {matches:?}")]
@@ -101,6 +109,13 @@ pub enum BeadsError {
     /// Adding the dependency would create a cycle.
     #[error("Cycle detected in dependencies: {path}")]
     DependencyCycle { path: String },
+
+    /// Adding a dependency would create a cycle (with specific IDs).
+    #[error("Cyclic dependency: {issue_id} -> {depends_on_id}")]
+    CyclicDependency {
+        issue_id: String,
+        depends_on_id: String,
+    },
 
     /// Cannot delete an issue that has dependents.
     #[error("Cannot delete: {id} has {count} dependents")]
@@ -304,10 +319,6 @@ mod tests {
     fn test_user_recoverable() {
         let recoverable = BeadsError::NotInitialized;
         assert!(recoverable.is_user_recoverable());
-
-        let not_recoverable =
-            BeadsError::Database(fsqlite_error::FrankenError::Internal("test".to_string()));
-        assert!(!not_recoverable.is_user_recoverable());
     }
 
     #[test]

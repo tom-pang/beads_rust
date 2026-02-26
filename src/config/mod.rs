@@ -13,7 +13,7 @@ pub mod routing;
 
 use crate::error::{BeadsError, Result};
 use crate::model::{IssueType, Priority};
-use crate::storage::SqliteStorage;
+use crate::storage::PgStorage;
 use crate::sync::{
     ExportConfig, ImportConfig, export_to_jsonl_with_policy, finalize_export, import_from_jsonl,
 };
@@ -27,7 +27,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use tracing::warn;
 
-/// Default database filename used when metadata is missing.
+/// Default PostgreSQL connection URL.
+const DEFAULT_DATABASE_URL: &str = "postgresql://localhost/beads";
+/// Default database filename used when metadata is missing (legacy, unused for PG).
 const DEFAULT_DB_FILENAME: &str = "beads.db";
 /// Default JSONL filename used when metadata is missing.
 const DEFAULT_JSONL_FILENAME: &str = "issues.jsonl";
@@ -131,6 +133,7 @@ pub fn is_excluded_jsonl(filename: &str) -> bool {
 pub struct ConfigPaths {
     pub beads_dir: PathBuf,
     pub db_path: PathBuf,
+    pub database_url: String,
     pub jsonl_path: PathBuf,
     pub metadata: Metadata,
 }
@@ -144,11 +147,13 @@ impl ConfigPaths {
     pub fn resolve(beads_dir: &Path, db_override: Option<&PathBuf>) -> Result<Self> {
         let metadata = Metadata::load(beads_dir)?;
         let db_path = resolve_db_path(beads_dir, &metadata, db_override);
+        let database_url = resolve_database_url(beads_dir, &metadata, db_override);
         let jsonl_path = resolve_jsonl_path(beads_dir, &metadata, db_override);
 
         Ok(Self {
             beads_dir: beads_dir.to_path_buf(),
             db_path,
+            database_url,
             jsonl_path,
             metadata,
         })
@@ -293,24 +298,21 @@ fn derive_beads_dir_from_db_path(db_path: &Path) -> Result<PathBuf> {
 pub fn open_storage(
     beads_dir: &Path,
     db_override: Option<&PathBuf>,
-    lock_timeout: Option<u64>,
-) -> Result<(SqliteStorage, ConfigPaths)> {
+    _lock_timeout: Option<u64>,
+) -> Result<(PgStorage, ConfigPaths)> {
     let startup_layer = load_startup_config(beads_dir)?;
     let resolved_db_override = db_override
         .cloned()
         .or_else(|| db_override_from_layer(&startup_layer));
-    let resolved_lock_timeout = lock_timeout
-        .or_else(|| lock_timeout_from_layer(&startup_layer))
-        .or(Some(30000));
     let paths = ConfigPaths::resolve(beads_dir, resolved_db_override.as_ref())?;
-    let storage = SqliteStorage::open_with_timeout(&paths.db_path, resolved_lock_timeout)?;
+    let storage = PgStorage::connect(&paths.database_url)?;
     Ok((storage, paths))
 }
 
 /// Storage handle with no-db awareness.
 #[derive(Debug)]
 pub struct OpenStorageResult {
-    pub storage: SqliteStorage,
+    pub storage: PgStorage,
     pub paths: ConfigPaths,
     pub no_db: bool,
 }
@@ -340,7 +342,7 @@ impl OpenStorageResult {
         };
 
         let (export_result, _report) =
-            export_to_jsonl_with_policy(&self.storage, &self.paths.jsonl_path, &export_config)?;
+            export_to_jsonl_with_policy(&mut self.storage, &self.paths.jsonl_path, &export_config)?;
         finalize_export(
             &mut self.storage,
             &export_result,
@@ -367,15 +369,12 @@ pub fn open_storage_with_cli(beads_dir: &Path, cli: &CliOverrides) -> Result<Ope
         .db
         .clone()
         .or_else(|| db_override_from_layer(&merged_layer));
-    let resolved_lock_timeout = cli
-        .lock_timeout
-        .or_else(|| lock_timeout_from_layer(&merged_layer))
-        .or(Some(30000));
 
     let paths = ConfigPaths::resolve(beads_dir, resolved_db_override.as_ref())?;
 
+    let mut storage = PgStorage::connect(&paths.database_url)?;
+
     if no_db {
-        let mut storage = SqliteStorage::open_memory()?;
         let prefix = resolve_no_db_prefix(beads_dir, &paths.jsonl_path)?;
         storage.set_config("issue_prefix", &prefix)?;
 
@@ -393,20 +392,13 @@ pub fn open_storage_with_cli(beads_dir: &Path, cli: &CliOverrides) -> Result<Ope
                 Some(&prefix),
             )?;
         }
-
-        Ok(OpenStorageResult {
-            storage,
-            paths,
-            no_db,
-        })
-    } else {
-        let storage = SqliteStorage::open_with_timeout(&paths.db_path, resolved_lock_timeout)?;
-        Ok(OpenStorageResult {
-            storage,
-            paths,
-            no_db,
-        })
     }
+
+    Ok(OpenStorageResult {
+        storage,
+        paths,
+        no_db,
+    })
 }
 
 #[must_use]
@@ -495,6 +487,51 @@ pub fn resolve_paths(beads_dir: &Path, db_override: Option<&PathBuf>) -> Result<
     ConfigPaths::resolve(beads_dir, resolved_db_override.as_ref())
 }
 
+/// Resolve the PostgreSQL connection URL from config sources.
+///
+/// Priority:
+/// 1. `--db` CLI override (if it looks like a URL)
+/// 2. `DATABASE_URL` environment variable
+/// 3. `metadata.json` database field (if it looks like a URL)
+/// 4. Default: `postgresql://localhost/beads`
+fn resolve_database_url(
+    _beads_dir: &Path,
+    metadata: &Metadata,
+    db_override: Option<&PathBuf>,
+) -> String {
+    // Check CLI --db override (treat as URL if it starts with postgres)
+    if let Some(override_path) = db_override {
+        let s = override_path.to_string_lossy();
+        if s.starts_with("postgresql://") || s.starts_with("postgres://") {
+            return s.to_string();
+        }
+    }
+
+    // Check DATABASE_URL environment variable
+    if let Ok(url) = env::var("DATABASE_URL") {
+        if !url.trim().is_empty() {
+            return url;
+        }
+    }
+
+    // Check metadata.json database field
+    let db = &metadata.database;
+    if db.starts_with("postgresql://") || db.starts_with("postgres://") {
+        return db.clone();
+    }
+
+    DEFAULT_DATABASE_URL.to_string()
+}
+
+/// Public wrapper for resolving the database URL.
+pub fn resolve_database_url_public(
+    beads_dir: &Path,
+    metadata: &Metadata,
+    db_override: Option<&PathBuf>,
+) -> String {
+    resolve_database_url(beads_dir, metadata, db_override)
+}
+
 fn resolve_db_path(
     beads_dir: &Path,
     metadata: &Metadata,
@@ -508,9 +545,6 @@ fn resolve_db_path(
     if candidate.is_absolute() {
         candidate
     } else {
-        // Use BEADS_CACHE_DIR if set, otherwise beads_dir
-        // This allows storing the database on a fast local filesystem
-        // when .beads is on a slow network mount
         crate::util::resolve_cache_dir(beads_dir).join(candidate)
     }
 }
@@ -640,7 +674,7 @@ impl ConfigLayer {
     /// # Errors
     ///
     /// Returns an error if config table lookup fails.
-    pub fn from_db(storage: &SqliteStorage) -> Result<Self> {
+    pub fn from_db(storage: &mut PgStorage) -> Result<Self> {
         let mut layer = Self::default();
         let map = storage.get_all_config()?;
         for (key, value) in map {
@@ -785,7 +819,7 @@ pub fn default_config_layer() -> ConfigLayer {
 /// Returns an error if any config file cannot be read or parsed, or DB access fails.
 pub fn load_config(
     beads_dir: &Path,
-    storage: Option<&SqliteStorage>,
+    storage: Option<&mut PgStorage>,
     cli: &CliOverrides,
 ) -> Result<ConfigLayer> {
     let defaults = default_config_layer();
@@ -1104,10 +1138,7 @@ fn db_override_from_layer(layer: &ConfigLayer) -> Option<PathBuf> {
     })
 }
 
-fn lock_timeout_from_layer(layer: &ConfigLayer) -> Option<u64> {
-    get_startup_value(layer, &["lock-timeout", "lock_timeout"])
-        .and_then(|value| value.trim().parse::<u64>().ok())
-}
+// Note: lock_timeout was SQLite-specific; removed during PostgreSQL migration.
 
 fn layer_from_yaml_value(value: &serde_yml::Value) -> ConfigLayer {
     let mut layer = ConfigLayer::default();
@@ -1168,7 +1199,7 @@ fn yaml_scalar_to_string(value: &serde_yml::Value) -> Option<String> {
 mod tests {
     use super::*;
     use crate::model::{IssueType, Priority};
-    use crate::storage::SqliteStorage;
+    use crate::storage::PgStorage;
     use tempfile::TempDir;
 
     #[test]
@@ -1306,7 +1337,7 @@ labels:
 
     #[test]
     fn db_layer_skips_startup_keys() {
-        let mut storage = SqliteStorage::open_memory().expect("storage");
+        let mut storage = PgStorage::open_memory().expect("storage");
         storage.set_config("no-db", "true").expect("set no-db");
         storage
             .set_config("issue_prefix", "bd")

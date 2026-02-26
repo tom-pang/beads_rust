@@ -108,19 +108,19 @@ pub trait DependencyStore {
     /// # Errors
     ///
     /// Returns an error if the storage lookup fails.
-    fn issue_exists(&self, id: &str) -> Result<bool, BeadsError>;
+    fn issue_exists(&mut self, id: &str) -> Result<bool, BeadsError>;
     /// Return true if the dependency edge already exists.
     ///
     /// # Errors
     ///
     /// Returns an error if the storage lookup fails.
-    fn dependency_exists(&self, issue_id: &str, depends_on_id: &str) -> Result<bool, BeadsError>;
+    fn dependency_exists(&mut self, issue_id: &str, depends_on_id: &str) -> Result<bool, BeadsError>;
     /// Return true if adding the dependency would create a cycle.
     ///
     /// # Errors
     ///
     /// Returns an error if the storage lookup fails.
-    fn would_create_cycle(&self, issue_id: &str, depends_on_id: &str) -> Result<bool, BeadsError>;
+    fn would_create_cycle(&mut self, issue_id: &str, depends_on_id: &str) -> Result<bool, BeadsError>;
 }
 
 /// Validates dependency invariants, optionally consulting storage.
@@ -132,7 +132,7 @@ impl DependencyValidator {
     /// # Errors
     ///
     /// Returns a `BeadsError` if storage lookups fail or validation fails.
-    pub fn validate(dep: &Dependency, store: &impl DependencyStore) -> Result<(), BeadsError> {
+    pub fn validate(dep: &Dependency, store: &mut impl DependencyStore) -> Result<(), BeadsError> {
         let mut errors = Vec::new();
 
         if dep.issue_id == dep.depends_on_id {
@@ -543,7 +543,7 @@ mod tests {
     }
 
     impl DependencyStore for FakeStore {
-        fn issue_exists(&self, id: &str) -> Result<bool, BeadsError> {
+        fn issue_exists(&mut self, id: &str) -> Result<bool, BeadsError> {
             Ok(match id {
                 "issue" => self.issue_exists,
                 _ => self.depends_on_exists,
@@ -551,7 +551,7 @@ mod tests {
         }
 
         fn dependency_exists(
-            &self,
+            &mut self,
             _issue_id: &str,
             _depends_on_id: &str,
         ) -> Result<bool, BeadsError> {
@@ -559,7 +559,7 @@ mod tests {
         }
 
         fn would_create_cycle(
-            &self,
+            &mut self,
             _issue_id: &str,
             _depends_on_id: &str,
         ) -> Result<bool, BeadsError> {

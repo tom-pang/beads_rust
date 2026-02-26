@@ -3,7 +3,7 @@ use crate::config;
 use crate::error::{BeadsError, Result};
 use crate::model::{Dependency, DependencyType, Issue, IssueType, Priority, Status};
 use crate::output::OutputContext;
-use crate::storage::SqliteStorage;
+use crate::storage::PgStorage;
 use crate::util::id::{IdGenerator, child_id};
 use crate::util::markdown_import::{parse_dependency, parse_markdown_file};
 use crate::util::time::parse_flexible_timestamp;
@@ -48,7 +48,7 @@ pub fn execute(args: &CreateArgs, cli: &config::CliOverrides, ctx: &OutputContex
 
     // We open storage even for dry-run to check ID collisions.
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
 
     let config = CreateConfig {
         id_config: config::id_config_from_layer(&layer),
@@ -110,7 +110,7 @@ pub fn execute(args: &CreateArgs, cli: &config::CliOverrides, ctx: &OutputContex
 /// - Storage write fails
 #[allow(clippy::too_many_lines)]
 pub fn create_issue_impl(
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     args: &CreateArgs,
     config: &CreateConfig,
 ) -> Result<Issue> {
@@ -139,7 +139,7 @@ pub fn create_issue_impl(
         }
 
         // Find next available child number
-        let next_num = storage.next_child_number(parent_id)?;
+        let next_num = storage.next_child_number(parent_id)? as u32;
         let candidate = child_id(parent_id, next_num);
 
         // Double-check the ID doesn't exist (race condition safety)
@@ -147,7 +147,7 @@ pub fn create_issue_impl(
             // Extremely unlikely, but handle by incrementing
             let mut num = next_num + 1;
             loop {
-                let alt = child_id(parent_id, num);
+                let alt = child_id(parent_id, num as u32);
                 if !storage.id_exists(&alt).unwrap_or(false) {
                     break alt;
                 }
@@ -405,7 +405,7 @@ fn execute_import(
 
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
 
     let id_config = config::id_config_from_layer(&layer);
     let default_priority = config::default_priority_from_layer(&layer)?;
@@ -437,6 +437,9 @@ fn execute_import(
     let mut created_ids = Vec::new();
     let mut created_issues = Vec::new();
 
+    let all_ids = storage.get_all_ids()?;
+    let mut id_set: std::collections::HashSet<String> = all_ids.into_iter().collect();
+
     for parsed in parsed_issues {
         let title = parsed.title.trim().to_string();
         if title.is_empty() {
@@ -451,8 +454,9 @@ fn execute_import(
             None,
             now,
             count,
-            |id| storage.id_exists(id).unwrap_or(false),
+            |id| id_set.contains(id),
         );
+        id_set.insert(id.clone());
 
         let priority = if let Some(ref p) = parsed.priority {
             match Priority::from_str(p) {
@@ -665,8 +669,8 @@ mod tests {
         }
     }
 
-    fn setup_memory_storage() -> SqliteStorage {
-        SqliteStorage::open_memory().expect("failed to open memory db")
+    fn setup_memory_storage() -> PgStorage {
+        PgStorage::open_memory().expect("failed to open memory db")
     }
 
     #[test]

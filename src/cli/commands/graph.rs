@@ -10,7 +10,7 @@ use crate::config;
 use crate::error::{BeadsError, Result};
 use crate::model::{DependencyType, Issue, Status};
 use crate::output::{OutputContext, OutputMode};
-use crate::storage::{ListFilters, SqliteStorage};
+use crate::storage::{ListFilters, PgStorage};
 use crate::util::id::{IdResolver, ResolverConfig, find_matching_ids};
 use rich_rust::prelude::*;
 use serde::Serialize;
@@ -59,28 +59,28 @@ struct AllGraphOutput {
 /// Returns an error if database operations fail or if inputs are invalid.
 pub fn execute(args: &GraphArgs, cli: &config::CliOverrides, ctx: &OutputContext) -> Result<()> {
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
-    let storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
+    let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
 
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let id_config = config::id_config_from_layer(&config_layer);
     let resolver = IdResolver::new(ResolverConfig::with_prefix(id_config.prefix));
     let all_ids = storage_ctx.storage.get_all_ids()?;
 
     if args.all {
-        graph_all(&storage_ctx.storage, args.compact, ctx)
+        graph_all(&mut storage_ctx.storage, args.compact, ctx)
     } else {
         let issue_id = args.issue.as_ref().ok_or_else(|| {
             BeadsError::validation("issue", "Issue ID required unless --all is specified")
         })?;
 
-        let resolved_id = resolve_issue_id(&storage_ctx.storage, &resolver, &all_ids, issue_id)?;
-        graph_single(&storage_ctx.storage, &resolved_id, args.compact, ctx)
+        let resolved_id = resolve_issue_id(&mut storage_ctx.storage, &resolver, &all_ids, issue_id)?;
+        graph_single(&mut storage_ctx.storage, &resolved_id, args.compact, ctx)
     }
 }
 
 /// Show graph for a single issue (traverse dependents only).
 fn graph_single(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     root_id: &str,
     compact: bool,
     ctx: &OutputContext,
@@ -199,7 +199,7 @@ fn graph_single(
 
 /// Show graph for all `open`/`in_progress`/`blocked` issues.
 #[allow(clippy::too_many_lines)]
-fn graph_all(storage: &SqliteStorage, compact: bool, ctx: &OutputContext) -> Result<()> {
+fn graph_all(storage: &mut PgStorage, compact: bool, ctx: &OutputContext) -> Result<()> {
     // Get all open/in_progress/blocked issues
     let filters = ListFilters {
         statuses: Some(vec![Status::Open, Status::InProgress, Status::Blocked]),
@@ -478,15 +478,16 @@ fn calculate_depths(
 }
 
 fn resolve_issue_id(
-    storage: &SqliteStorage,
+    _storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     input: &str,
 ) -> Result<String> {
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
     resolver
         .resolve(
             input,
-            |id| storage.id_exists(id).unwrap_or(false),
+            |id| id_set.contains(id),
             |hash| find_matching_ids(all_ids, hash),
         )
         .map(|resolved| resolved.id)
@@ -1075,7 +1076,7 @@ mod tests {
 
     #[test]
     fn test_graph_all_cycle_robustness() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let t1 = chrono::Utc::now();
 
         let root = Issue {

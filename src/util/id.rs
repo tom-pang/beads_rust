@@ -117,10 +117,10 @@ impl IdGenerator {
         creator: Option<&str>,
         created_at: DateTime<Utc>,
         issue_count: usize,
-        exists: F,
+        mut exists: F,
     ) -> String
     where
-        F: Fn(&str) -> bool,
+        F: FnMut(&str) -> bool,
     {
         let mut length = self.optimal_length(issue_count);
 
@@ -601,12 +601,12 @@ impl IdResolver {
     pub fn resolve<F, G>(
         &self,
         input: &str,
-        exists_fn: F,
-        substring_match_fn: G,
+        mut exists_fn: F,
+        mut substring_match_fn: G,
     ) -> Result<ResolvedId>
     where
-        F: Fn(&str) -> bool,
-        G: Fn(&str) -> Vec<String>,
+        F: FnMut(&str) -> bool,
+        G: FnMut(&str) -> Vec<String>,
     {
         let input = input.trim();
 
@@ -686,17 +686,18 @@ impl IdResolver {
     pub fn resolve_all<F, G>(
         &self,
         inputs: &[String],
-        exists_fn: F,
-        substring_match_fn: G,
+        mut exists_fn: F,
+        mut substring_match_fn: G,
     ) -> Result<Vec<ResolvedId>>
     where
-        F: Fn(&str) -> bool,
-        G: Fn(&str) -> Vec<String>,
+        F: FnMut(&str) -> bool,
+        G: FnMut(&str) -> Vec<String>,
     {
-        inputs
-            .iter()
-            .map(|input| self.resolve(input, &exists_fn, &substring_match_fn))
-            .collect()
+        let mut results = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            results.push(self.resolve(input, &mut exists_fn, &mut substring_match_fn)?);
+        }
+        Ok(results)
     }
 }
 

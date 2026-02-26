@@ -607,6 +607,17 @@ impl StructuredError {
             BeadsError::WithContext { context, .. } => {
                 (ErrorCode::InternalError, Some(json!({"context": context})))
             }
+            BeadsError::DuplicateId { id } => {
+                (ErrorCode::IdCollision, Some(json!({"id": id})))
+            }
+            BeadsError::AlreadyAssigned { id, assignee } => (
+                ErrorCode::ValidationFailed,
+                Some(json!({"id": id, "assignee": assignee})),
+            ),
+            BeadsError::CyclicDependency { issue_id, depends_on_id } => (
+                ErrorCode::CycleDetected,
+                Some(json!({"issue_id": issue_id, "depends_on_id": depends_on_id})),
+            ),
             BeadsError::Other(_) => (ErrorCode::InternalError, None),
         }
     }

@@ -5,7 +5,7 @@ use crate::config;
 use crate::error::{BeadsError, Result};
 use crate::model::{DependencyType, Issue, Status};
 use crate::output::OutputContext;
-use crate::storage::{IssueUpdate, SqliteStorage};
+use crate::storage::{IssueUpdate, PgStorage};
 use crate::util::id::{IdResolver, ResolverConfig};
 use crate::util::time::parse_flexible_timestamp;
 use crate::validation::LabelValidator;
@@ -44,10 +44,10 @@ pub fn execute(args: &UpdateArgs, cli: &config::CliOverrides, ctx: &OutputContex
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
 
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let actor = config::resolve_actor(&config_layer);
-    let resolver = build_resolver(&config_layer, &storage_ctx.storage);
-    let resolved_ids = resolve_target_ids(args, &beads_dir, &resolver, &storage_ctx.storage)?;
+    let resolver = build_resolver(&config_layer, &mut storage_ctx.storage);
+    let resolved_ids = resolve_target_ids(args, &beads_dir, &resolver, &mut storage_ctx.storage)?;
 
     let claim_exclusive = config::claim_exclusive_from_layer(&config_layer);
     let update = build_update(args, &actor, claim_exclusive)?;
@@ -191,7 +191,7 @@ fn print_update_summary(id: &str, title: &str, before: Option<&Issue>, after: &I
     }
 }
 
-fn build_resolver(config_layer: &config::ConfigLayer, _storage: &SqliteStorage) -> IdResolver {
+fn build_resolver(config_layer: &config::ConfigLayer, _storage: &mut PgStorage) -> IdResolver {
     let id_config = config::id_config_from_layer(config_layer);
     IdResolver::new(ResolverConfig::with_prefix(id_config.prefix))
 }
@@ -200,7 +200,7 @@ fn resolve_target_ids(
     args: &UpdateArgs,
     beads_dir: &std::path::Path,
     resolver: &IdResolver,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
 ) -> Result<Vec<String>> {
     let mut ids = args.ids.clone();
     if ids.is_empty() {
@@ -214,10 +214,13 @@ fn resolve_target_ids(
         ids.push(last_touched);
     }
 
+    let all_ids = storage.get_all_ids()?;
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
+
     let resolved_ids = resolver.resolve_all(
         &ids,
-        |id| storage.id_exists(id).unwrap_or(false),
-        |hash| storage.find_ids_by_hash(hash).unwrap_or_default(),
+        |id| id_set.contains(id),
+        |hash| crate::util::id::find_matching_ids(&all_ids, hash),
     )?;
 
     Ok(resolved_ids.into_iter().map(|r| r.id).collect())
@@ -307,18 +310,20 @@ fn optional_date_field(value: Option<&str>) -> Result<Option<Option<DateTime<Utc
         .transpose()
 }
 
-fn resolve_issue_id(resolver: &IdResolver, storage: &SqliteStorage, input: &str) -> Result<String> {
+fn resolve_issue_id(resolver: &IdResolver, storage: &mut PgStorage, input: &str) -> Result<String> {
+    let all_ids = storage.get_all_ids()?;
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
     resolver
         .resolve(
             input,
-            |id| storage.id_exists(id).unwrap_or(false),
-            |hash| storage.find_ids_by_hash(hash).unwrap_or_default(),
+            |id| id_set.contains(id),
+            |hash| crate::util::id::find_matching_ids(&all_ids, hash),
         )
         .map(|resolved| resolved.id)
 }
 
 fn apply_parent_update(
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     issue_id: &str,
     parent: Option<&str>,
     resolver: &IdResolver,
@@ -353,8 +358,10 @@ fn apply_parent_update(
     storage.add_dependency(
         issue_id,
         &parent_id,
-        DependencyType::ParentChild.as_str(),
+        &DependencyType::ParentChild,
         actor,
+        None,
+        None,
     )?;
     Ok(())
 }

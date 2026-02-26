@@ -284,10 +284,10 @@ fn build_config_index() -> CompletionConfigIndex {
         if let Ok(project) = config::load_project_config(&beads_dir) {
             add_layer_keys(&mut keys, &project);
         }
-        if let Ok(storage_ctx) =
+        if let Ok(mut storage_ctx) =
             config::open_storage_with_cli(&beads_dir, &config::CliOverrides::default())
         {
-            if let Ok(db_layer) = config::ConfigLayer::from_db(&storage_ctx.storage) {
+            if let Ok(db_layer) = config::ConfigLayer::from_db(&mut storage_ctx.storage) {
                 add_layer_keys(&mut keys, &db_layer);
             }
             if let Ok(map) = storage_ctx.storage.get_all_config() {

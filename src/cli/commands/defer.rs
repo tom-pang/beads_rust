@@ -52,7 +52,7 @@ pub fn execute_defer(
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
 
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let actor = config::resolve_actor(&config_layer);
     let id_config = config::id_config_from_layer(&config_layer);
     let resolver = IdResolver::new(ResolverConfig::with_prefix(id_config.prefix));
@@ -190,7 +190,7 @@ pub fn execute_undefer(
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
 
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let actor = config::resolve_actor(&config_layer);
     let id_config = config::id_config_from_layer(&config_layer);
     let resolver = IdResolver::new(ResolverConfig::with_prefix(id_config.prefix));
@@ -413,7 +413,7 @@ mod tests {
     use crate::cli::commands;
     use crate::config::CliOverrides;
     use crate::model::{Issue, IssueType, Priority, Status};
-    use crate::storage::SqliteStorage;
+    use crate::storage::PgStorage;
     use chrono::{Datelike, Duration, Local, Utc};
     use std::env;
     use std::path::PathBuf;
@@ -589,7 +589,7 @@ mod tests {
         commands::init::execute(None, false, Some(temp.path()), &ctx).expect("init");
 
         let beads_dir = temp.path().join(".beads");
-        let mut storage = SqliteStorage::open(&beads_dir.join("beads.db")).expect("storage");
+        let mut storage = PgStorage::open(&beads_dir.join("beads.db")).expect("storage");
         let issue = make_issue("bd-defer-1", "Defer me");
         storage.create_issue(&issue, "tester").expect("create");
 
@@ -614,7 +614,7 @@ mod tests {
         commands::init::execute(None, false, Some(temp.path()), &ctx).expect("init");
 
         let beads_dir = temp.path().join(".beads");
-        let mut storage = SqliteStorage::open(&beads_dir.join("beads.db")).expect("storage");
+        let mut storage = PgStorage::open(&beads_dir.join("beads.db")).expect("storage");
         let issue = make_issue("bd-defer-2", "Defer me later");
         storage.create_issue(&issue, "tester").expect("create");
 
@@ -639,7 +639,7 @@ mod tests {
         commands::init::execute(None, false, Some(temp.path()), &ctx).expect("init");
 
         let beads_dir = temp.path().join(".beads");
-        let mut storage = SqliteStorage::open(&beads_dir.join("beads.db")).expect("storage");
+        let mut storage = PgStorage::open(&beads_dir.join("beads.db")).expect("storage");
         let issue = make_issue("bd-defer-3", "Undefer me");
         storage.create_issue(&issue, "tester").expect("create");
 

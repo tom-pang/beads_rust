@@ -5,7 +5,7 @@ use crate::config;
 use crate::error::{BeadsError, Result};
 use crate::model::Comment;
 use crate::output::{OutputContext, OutputMode};
-use crate::storage::SqliteStorage;
+use crate::storage::PgStorage;
 use crate::util::id::{IdResolver, ResolverConfig, find_matching_ids};
 use chrono::{DateTime, Utc};
 use rich_rust::prelude::*;
@@ -27,7 +27,7 @@ pub fn execute(
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
 
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let id_config = config::id_config_from_layer(&config_layer);
     let resolver = IdResolver::new(ResolverConfig::with_prefix(id_config.prefix));
     let all_ids = storage_ctx.storage.get_all_ids()?;
@@ -68,7 +68,7 @@ pub fn execute(
 
 fn add_comment(
     args: &CommentAddArgs,
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     actor: Option<&str>,
@@ -85,7 +85,7 @@ fn add_comment(
     }
     let author = resolve_author(args.author.as_deref(), actor);
 
-    let comment = storage.add_comment(&issue_id, &author, &text)?;
+    let comment = storage.add_comment(&issue_id, &author, &text, actor.unwrap_or("unknown"))?;
 
     if ctx.is_json() {
         ctx.json_pretty(&comment);
@@ -100,7 +100,7 @@ fn add_comment(
 
 fn list_comments(
     args: &CommentListArgs,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     json: bool,
@@ -112,7 +112,7 @@ fn list_comments(
 
 fn list_comments_by_id(
     id: &str,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     _json: bool,
@@ -283,15 +283,16 @@ fn format_relative_time(timestamp: DateTime<Utc>, now: DateTime<Utc>) -> String 
 }
 
 fn resolve_issue_id(
-    storage: &SqliteStorage,
+    _storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     input: &str,
 ) -> Result<String> {
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
     resolver
         .resolve(
             input,
-            |id| storage.id_exists(id).unwrap_or(false),
+            |id| id_set.contains(id),
             |hash| find_matching_ids(all_ids, hash),
         )
         .map(|resolved| resolved.id)

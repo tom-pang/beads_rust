@@ -1,7 +1,6 @@
-//! `SQLite` storage layer for `beads_rust`.
+//! PostgreSQL storage layer for `beads_rust`.
 //!
-//! This module provides the persistence layer using `SQLite` with:
-//! - WAL mode for concurrent reads
+//! This module provides the persistence layer using PostgreSQL with:
 //! - Transaction discipline for atomic writes
 //! - Dirty tracking for JSONL export
 //! - Blocked cache for ready/blocked queries
@@ -10,10 +9,10 @@
 //!
 //! - [`events`] - Audit event storage (insertion, retrieval)
 //! - [`schema`] - Database schema definitions
-//! - [`sqlite`] - Main `SQLite` storage implementation
+//! - [`postgres`] - Main PostgreSQL storage implementation
 
 pub mod events;
+pub mod postgres;
 pub mod schema;
-pub mod sqlite;
 
-pub use sqlite::{IssueUpdate, ListFilters, ReadyFilters, ReadySortPolicy, SqliteStorage};
+pub use postgres::{IssueUpdate, ListFilters, PgStorage, ReadyFilters, ReadySortPolicy};

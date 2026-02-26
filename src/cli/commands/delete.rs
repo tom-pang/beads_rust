@@ -7,7 +7,7 @@ use crate::cli::DeleteArgs;
 use crate::config;
 use crate::error::{BeadsError, Result};
 use crate::output::OutputContext;
-use crate::storage::SqliteStorage;
+use crate::storage::PgStorage;
 use rich_rust::prelude::*;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -79,7 +79,7 @@ pub fn execute(
     // 2. Open storage
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let storage = &mut storage_ctx.storage;
 
     // 3. Validate all IDs exist
@@ -95,9 +95,9 @@ pub fn execute(
 
     for id in &ids {
         let dependents = storage.get_dependents(id)?;
-        for dep_id in dependents {
-            if !delete_set.contains(&dep_id) {
-                all_dependents.push(dep_id);
+        for dep in dependents {
+            if !delete_set.contains(&dep.issue_id) {
+                all_dependents.push(dep.issue_id);
             }
         }
     }
@@ -254,7 +254,7 @@ fn read_ids_from_file(path: &Path) -> Result<Vec<String>> {
 
 /// Recursively collect all dependents for cascade deletion.
 fn collect_cascade_dependents(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     initial_ids: &[String],
 ) -> Result<HashSet<String>> {
     let mut all_ids: HashSet<String> = initial_ids.iter().cloned().collect();
@@ -262,10 +262,10 @@ fn collect_cascade_dependents(
 
     while let Some(id) = to_process.pop() {
         let dependents = storage.get_dependents(&id)?;
-        for dep_id in dependents {
-            if all_ids.insert(dep_id.clone()) {
+        for dep in dependents {
+            if all_ids.insert(dep.issue_id.clone()) {
                 // New ID, add to processing queue
-                to_process.push(dep_id);
+                to_process.push(dep.issue_id);
             }
         }
     }
@@ -281,7 +281,7 @@ fn collect_cascade_dependents(
 /// Render the dependents warning panel in rich format.
 fn render_dependents_warning_rich(
     dependents: &[String],
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     ctx: &OutputContext,
 ) {
     let console = Console::default();
@@ -328,7 +328,7 @@ fn render_dry_run_rich(
     ids: &[String],
     cascade_ids: &[String],
     orphan_ids: &[String],
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     ctx: &OutputContext,
 ) {
     let console = Console::default();
@@ -399,7 +399,7 @@ fn render_dry_run_rich(
 }
 
 /// Render the delete result in rich format.
-fn render_delete_result_rich(result: &DeleteResult, storage: &SqliteStorage, ctx: &OutputContext) {
+fn render_delete_result_rich(result: &DeleteResult, storage: &mut PgStorage, ctx: &OutputContext) {
     let console = Console::default();
     let theme = ctx.theme();
     let width = ctx.width();
@@ -541,7 +541,7 @@ mod tests {
     fn test_delete_creates_tombstone() {
         init_logging();
         info!("test_delete_creates_tombstone: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let issue = create_test_issue("bd-del1", "Test Delete");
         storage.create_issue(&issue, "tester").unwrap();
 
@@ -565,7 +565,7 @@ mod tests {
     fn test_delete_nonexistent_fails() {
         init_logging();
         info!("test_delete_nonexistent_fails: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let result = storage.delete_issue("bd-nope", "tester", "reason", None);
         assert!(result.is_err());
         info!("test_delete_nonexistent_fails: assertions passed");
@@ -575,7 +575,7 @@ mod tests {
     fn test_cascade_dependents_collection() {
         init_logging();
         info!("test_cascade_dependents_collection: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         // Create issues: A -> B -> C (C depends on B, B depends on A)
         let a = create_test_issue("bd-a", "Issue A");
@@ -589,13 +589,14 @@ mod tests {
         // Add dependencies
         storage
             .mutate("test_add_deps", "tester", |tx, _ctx| {
-                tx.execute_with_params(
-                    "INSERT INTO dependencies (issue_id, depends_on_id, type, created_at) VALUES (?, ?, ?, ?)",
-                    &[fsqlite_types::SqliteValue::from("bd-b"), fsqlite_types::SqliteValue::from("bd-a"), fsqlite_types::SqliteValue::from("blocks"), fsqlite_types::SqliteValue::from(chrono::Utc::now().to_rfc3339().as_str())],
+                let now = chrono::Utc::now();
+                tx.execute(
+                    "INSERT INTO dependencies (issue_id, depends_on_id, type, created_at) VALUES ($1, $2, $3, $4)",
+                    &[&"bd-b", &"bd-a", &"blocks", &now],
                 )?;
-                tx.execute_with_params(
-                    "INSERT INTO dependencies (issue_id, depends_on_id, type, created_at) VALUES (?, ?, ?, ?)",
-                    &[fsqlite_types::SqliteValue::from("bd-c"), fsqlite_types::SqliteValue::from("bd-b"), fsqlite_types::SqliteValue::from("blocks"), fsqlite_types::SqliteValue::from(chrono::Utc::now().to_rfc3339().as_str())],
+                tx.execute(
+                    "INSERT INTO dependencies (issue_id, depends_on_id, type, created_at) VALUES ($1, $2, $3, $4)",
+                    &[&"bd-c", &"bd-b", &"blocks", &now],
                 )?;
                 Ok(())
             })

@@ -242,15 +242,15 @@ pub fn execute(
 
     match command {
         QueryCommands::Save(args) => query_save(args, &mut storage_ctx.storage, ctx),
-        QueryCommands::Run(args) => query_run(args, &storage_ctx.storage, cli, &beads_dir, ctx),
-        QueryCommands::List => query_list(&storage_ctx.storage, ctx),
+        QueryCommands::Run(args) => query_run(args, &mut storage_ctx.storage, cli, &beads_dir, ctx),
+        QueryCommands::List => query_list(&mut storage_ctx.storage, ctx),
         QueryCommands::Delete(args) => query_delete(args, &mut storage_ctx.storage, ctx),
     }
 }
 
 fn query_save(
     args: &QuerySaveArgs,
-    storage: &mut crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     ctx: &OutputContext,
 ) -> Result<()> {
     let name = args.name.trim();
@@ -306,7 +306,7 @@ fn query_save(
 
 fn query_run(
     args: &QueryRunArgs,
-    storage: &crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     cli: &config::CliOverrides,
     _beads_dir: &Path,
     ctx: &OutputContext,
@@ -334,7 +334,7 @@ fn query_run(
     super::list::execute(&merged_args, ctx.is_json(), cli, ctx)
 }
 
-fn query_list(storage: &crate::storage::SqliteStorage, ctx: &OutputContext) -> Result<()> {
+fn query_list(storage: &mut crate::storage::PgStorage, ctx: &OutputContext) -> Result<()> {
     let all_config = storage.get_all_config()?;
 
     let mut queries: Vec<QueryListItem> = Vec::new();
@@ -388,20 +388,20 @@ fn query_list(storage: &crate::storage::SqliteStorage, ctx: &OutputContext) -> R
 
 fn query_delete(
     args: &QueryDeleteArgs,
-    storage: &mut crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     ctx: &OutputContext,
 ) -> Result<()> {
     let name = args.name.trim();
     let key = format!("{QUERY_KEY_PREFIX}{name}");
 
-    let deleted = storage.delete_config(&key)?;
-
-    if !deleted {
+    // Check if query exists first
+    if storage.get_config(&key)?.is_none() {
         return Err(BeadsError::validation(
             "query",
             format!("Query '{name}' not found"),
         ));
     }
+    storage.delete_config(&key)?;
 
     info!(name, "Saved query deleted");
 

@@ -4,7 +4,7 @@ use crate::cli::InfoArgs;
 use crate::config;
 use crate::error::Result;
 use crate::output::OutputContext;
-use crate::storage::SqliteStorage;
+use crate::storage::PgStorage;
 use crate::storage::schema::CURRENT_SCHEMA_VERSION;
 use crate::util::parse_id;
 use rich_rust::prelude::*;
@@ -80,7 +80,7 @@ pub fn execute(args: &InfoArgs, cli: &config::CliOverrides, ctx: &OutputContext)
     }
 
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
-    let storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
+    let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
     let db_path = canonicalize_lossy(&storage_ctx.paths.db_path);
 
     let issue_count = storage_ctx.storage.count_issues().ok();
@@ -90,7 +90,7 @@ pub fn execute(args: &InfoArgs, cli: &config::CliOverrides, ctx: &OutputContext)
         .ok()
         .filter(|map| !map.is_empty());
     let schema = if args.schema {
-        Some(build_schema_info(&storage_ctx.storage, config_map.as_ref()))
+        Some(build_schema_info(&mut storage_ctx.storage, config_map.as_ref()))
     } else {
         None
     };
@@ -137,7 +137,7 @@ pub fn execute(args: &InfoArgs, cli: &config::CliOverrides, ctx: &OutputContext)
 }
 
 fn build_schema_info(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     config_map: Option<&HashMap<String, String>>,
 ) -> SchemaInfo {
     let mut ids = storage.get_all_ids().unwrap_or_default();

@@ -27,8 +27,8 @@ pub fn execute(
 ) -> Result<()> {
     // Open storage
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
-    let storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let storage = &storage_ctx.storage;
+    let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
+    let storage = &mut storage_ctx.storage;
 
     let config_layer = config::load_config(&beads_dir, Some(storage), cli)?;
     let external_db_paths = config::external_project_db_paths(&config_layer, &beads_dir);

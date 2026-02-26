@@ -118,8 +118,8 @@ fn build_layers(
         let storage = config::open_storage_with_cli(dir, overrides)
             .ok()
             .map(|ctx| ctx.storage);
-        if let Some(storage) = storage {
-            ConfigLayer::from_db(&storage)?
+        if let Some(mut storage) = storage {
+            ConfigLayer::from_db(&mut storage)?
         } else {
             ConfigLayer::default()
         }
@@ -588,7 +588,7 @@ fn delete_config_value(
         // Only try to open DB if we have a beads dir
         if let Ok(mut storage_ctx) = config::open_storage_with_cli(dir, overrides) {
             // We ignore is_startup_key check here to allow deleting from YAML even if not in DB
-            db_deleted = storage_ctx.storage.delete_config(key).unwrap_or(false);
+            db_deleted = storage_ctx.storage.delete_config(key).is_ok();
         }
     }
 

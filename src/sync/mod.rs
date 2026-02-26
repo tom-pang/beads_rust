@@ -18,7 +18,7 @@ pub use path::{
 
 use crate::error::{BeadsError, Result};
 use crate::model::Issue;
-use crate::storage::SqliteStorage;
+use crate::storage::PgStorage;
 use crate::sync::history::HistoryConfig;
 use crate::util::progress::{create_progress_bar, create_spinner};
 use crate::validation::IssueValidator;
@@ -488,7 +488,7 @@ impl PreflightResult {
 /// Returns an error if the preflight checks fail.
 #[allow(clippy::too_many_lines)]
 pub fn preflight_export(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     output_path: &Path,
     config: &ExportConfig,
 ) -> Result<PreflightResult> {
@@ -1199,7 +1199,7 @@ pub fn get_issue_ids_from_jsonl(path: &Path) -> Result<HashSet<String>> {
 /// - File write fails
 #[allow(clippy::too_many_lines)]
 pub fn export_to_jsonl(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     output_path: &Path,
     config: &ExportConfig,
 ) -> Result<ExportResult> {
@@ -1218,7 +1218,7 @@ pub fn export_to_jsonl(
 /// - File I/O fails
 #[allow(clippy::too_many_lines)]
 pub fn export_to_jsonl_with_policy(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     output_path: &Path,
     config: &ExportConfig,
 ) -> Result<(ExportResult, ExportReport)> {
@@ -1516,7 +1516,7 @@ pub fn export_to_jsonl_with_policy(
 /// # Errors
 ///
 /// Returns an error if serialization or writing fails.
-pub fn export_to_writer<W: Write>(storage: &SqliteStorage, writer: &mut W) -> Result<ExportResult> {
+pub fn export_to_writer<W: Write>(storage: &mut PgStorage, writer: &mut W) -> Result<ExportResult> {
     let (result, _report) =
         export_to_writer_with_policy(storage, writer, ExportErrorPolicy::Strict)?;
     Ok(result)
@@ -1529,7 +1529,7 @@ pub fn export_to_writer<W: Write>(storage: &SqliteStorage, writer: &mut W) -> Re
 /// Returns an error if serialization or writing fails under a strict policy.
 #[allow(clippy::too_many_lines)]
 pub fn export_to_writer_with_policy<W: Write>(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     writer: &mut W,
     policy: ExportErrorPolicy,
 ) -> Result<(ExportResult, ExportReport)> {
@@ -1675,7 +1675,7 @@ pub struct StalenessCheck {
 /// # Errors
 ///
 /// Returns an error if reading dirty state, metadata, JSONL mtime, or hashing fails.
-pub fn compute_staleness(storage: &SqliteStorage, jsonl_path: &Path) -> Result<StalenessCheck> {
+pub fn compute_staleness(storage: &mut PgStorage, jsonl_path: &Path) -> Result<StalenessCheck> {
     let dirty_count = storage.get_dirty_issue_count()?;
     let last_import_time = storage.get_metadata(METADATA_LAST_IMPORT_TIME)?;
     let jsonl_content_hash = storage.get_metadata(METADATA_JSONL_CONTENT_HASH)?;
@@ -1731,7 +1731,7 @@ pub struct AutoImportResult {
 ///
 /// Returns an error if staleness checks, metadata reads, or import steps fail.
 pub fn auto_import_if_stale(
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     beads_dir: &Path,
     jsonl_path: &Path,
     expected_prefix: Option<&str>,
@@ -1797,7 +1797,7 @@ pub fn auto_import_if_stale(
 ///
 /// Returns an error if database updates fail.
 pub fn finalize_export(
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     result: &ExportResult,
     issue_hashes: Option<&[(String, String)]>,
 ) -> Result<()> {
@@ -1853,7 +1853,7 @@ pub struct AutoFlushResult {
 /// # Errors
 ///
 /// Returns an error if the export fails.
-pub fn auto_flush(storage: &mut SqliteStorage, beads_dir: &Path) -> Result<AutoFlushResult> {
+pub fn auto_flush(storage: &mut PgStorage, beads_dir: &Path) -> Result<AutoFlushResult> {
     // Check for dirty issues first
     let dirty_count = storage.get_dirty_issue_count()?;
     if dirty_count == 0 {
@@ -1965,7 +1965,7 @@ pub enum CollisionAction {
 /// 4. No match (new issue)
 fn detect_collision(
     incoming: &Issue,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     computed_hash: &str,
 ) -> Result<CollisionResult> {
     // Phase 1: External reference match
@@ -2005,7 +2005,7 @@ fn detect_collision(
 fn determine_action(
     collision: &CollisionResult,
     incoming: &Issue,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     force_upsert: bool,
 ) -> Result<CollisionAction> {
     match collision {
@@ -2125,7 +2125,7 @@ fn normalize_issue(issue: &mut Issue) {
 /// - Database operations fail
 #[allow(clippy::too_many_lines)]
 pub fn import_from_jsonl(
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     input_path: &Path,
     config: &ImportConfig,
     expected_prefix: Option<&str>,
@@ -2415,14 +2415,14 @@ pub fn import_from_jsonl(
 
 /// Process a single import action.
 fn process_import_action(
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     action: &CollisionAction,
     issue: &Issue,
     result: &mut ImportResult,
 ) -> Result<()> {
     match action {
         CollisionAction::Insert => {
-            storage.upsert_issue_for_import(issue)?;
+            storage.upsert_issue_for_import(issue, "sync")?;
             sync_issue_relations(storage, issue)?;
             result.imported_count += 1;
         }
@@ -2430,12 +2430,12 @@ fn process_import_action(
             // When updating by external_ref or content_hash, the incoming issue may have
             // a different ID than the existing one. We need to update using the existing ID.
             if existing_id == &issue.id {
-                storage.upsert_issue_for_import(issue)?;
+                storage.upsert_issue_for_import(issue, "sync")?;
                 sync_issue_relations(storage, issue)?;
             } else {
                 let mut updated_issue = issue.clone();
                 updated_issue.id.clone_from(existing_id);
-                storage.upsert_issue_for_import(&updated_issue)?;
+                storage.upsert_issue_for_import(&updated_issue, "sync")?;
                 sync_issue_relations(storage, &updated_issue)?;
             }
             result.imported_count += 1;
@@ -2453,7 +2453,7 @@ fn process_import_action(
 }
 
 /// Sync labels, dependencies, and comments for an imported issue.
-fn sync_issue_relations(storage: &mut SqliteStorage, issue: &Issue) -> Result<()> {
+fn sync_issue_relations(storage: &mut PgStorage, issue: &Issue) -> Result<()> {
     // Sync labels
     storage.sync_labels_for_import(&issue.id, &issue.labels)?;
 
@@ -3089,7 +3089,7 @@ mod tests {
 
     #[test]
     fn test_export_empty_database() {
-        let storage = SqliteStorage::open_memory().unwrap();
+        let storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3103,7 +3103,7 @@ mod tests {
 
     #[test]
     fn test_export_with_issues() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3130,7 +3130,7 @@ mod tests {
 
     #[test]
     fn test_safety_guard_empty_over_nonempty() {
-        let storage = SqliteStorage::open_memory().unwrap();
+        let storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3153,7 +3153,7 @@ mod tests {
 
     #[test]
     fn test_safety_guard_with_force() {
-        let storage = SqliteStorage::open_memory().unwrap();
+        let storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3214,7 +3214,7 @@ mod tests {
 
     #[test]
     fn test_export_excludes_ephemerals() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3237,7 +3237,7 @@ mod tests {
 
     #[test]
     fn test_stale_database_guard_prevents_losing_issues() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3265,7 +3265,7 @@ mod tests {
 
     #[test]
     fn test_stale_database_guard_with_force_succeeds() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3340,7 +3340,7 @@ mod tests {
 
     #[test]
     fn test_import_collision_by_id_updates_newer() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3367,7 +3367,7 @@ mod tests {
 
     #[test]
     fn test_import_collision_by_id_skips_older() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3395,16 +3395,16 @@ mod tests {
     #[test]
     fn test_import_collision_by_external_ref_same_id() {
         // Test collision detection by external_ref when IDs also match
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let mut ext_issue = make_issue_at("bd-ext", "External", fixed_time(100));
         ext_issue.external_ref = Some("JIRA-1".to_string());
         set_content_hash(&mut ext_issue);
-        storage.upsert_issue_for_import(&ext_issue).unwrap();
+        storage.upsert_issue_for_import(&ext_issue, "test").unwrap();
 
         let mut hash_issue = make_issue_at("bd-hash", "Incoming", fixed_time(200));
         set_content_hash(&mut hash_issue);
-        storage.upsert_issue_for_import(&hash_issue).unwrap();
+        storage.upsert_issue_for_import(&hash_issue, "test").unwrap();
 
         // Incoming has same external_ref as ext_issue - should match on external_ref
         // even though it has same title/content_hash as hash_issue
@@ -3431,7 +3431,7 @@ mod tests {
 
     #[test]
     fn test_import_tombstone_protection() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3458,7 +3458,7 @@ mod tests {
 
     #[test]
     fn test_import_new_issue_creates() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3496,7 +3496,7 @@ mod tests {
 
     #[test]
     fn test_export_computes_content_hash() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3514,7 +3514,7 @@ mod tests {
 
     #[test]
     fn test_export_deterministic_hash() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
 
         let issue = make_test_issue("bd-001", "Deterministic");
@@ -3535,7 +3535,7 @@ mod tests {
 
     #[test]
     fn test_import_skips_ephemerals() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3554,7 +3554,7 @@ mod tests {
 
     #[test]
     fn test_import_handles_empty_lines() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3571,16 +3571,16 @@ mod tests {
 
     #[test]
     fn test_detect_collision_external_ref_priority() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let mut ext_issue = make_issue_at("bd-ext", "External", fixed_time(100));
         ext_issue.external_ref = Some("JIRA-1".to_string());
         set_content_hash(&mut ext_issue);
-        storage.upsert_issue_for_import(&ext_issue).unwrap();
+        storage.upsert_issue_for_import(&ext_issue, "test").unwrap();
 
         let mut hash_issue = make_issue_at("bd-hash", "Incoming", fixed_time(200));
         set_content_hash(&mut hash_issue);
-        storage.upsert_issue_for_import(&hash_issue).unwrap();
+        storage.upsert_issue_for_import(&hash_issue, "test").unwrap();
 
         // Incoming has same external_ref as ext_issue - should match on external_ref
         // even though it has same title/content_hash as hash_issue
@@ -3607,15 +3607,15 @@ mod tests {
 
     #[test]
     fn test_detect_collision_content_hash_before_id() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let mut hash_issue = make_issue_at("bd-hash", "Same Content", fixed_time(100));
         set_content_hash(&mut hash_issue);
-        storage.upsert_issue_for_import(&hash_issue).unwrap();
+        storage.upsert_issue_for_import(&hash_issue, "test").unwrap();
 
         let mut id_issue = make_issue_at("bd-same", "Different Content", fixed_time(100));
         set_content_hash(&mut id_issue);
-        storage.upsert_issue_for_import(&id_issue).unwrap();
+        storage.upsert_issue_for_import(&id_issue, "test").unwrap();
 
         let incoming = make_issue_at("bd-same", "Same Content", fixed_time(200));
         let computed_hash = crate::util::content_hash(&incoming);
@@ -3639,7 +3639,7 @@ mod tests {
 
     #[test]
     fn test_detect_collision_id_match() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let existing = make_issue_at("bd-1", "Existing", fixed_time(100));
         storage.create_issue(&existing, "test").unwrap();
@@ -3667,7 +3667,7 @@ mod tests {
 
     #[test]
     fn test_determine_action_tombstone_skip() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let mut tombstone = make_issue_at("bd-1", "Tombstone", fixed_time(100));
         tombstone.status = Status::Tombstone;
         storage.create_issue(&tombstone, "test").unwrap();
@@ -3690,7 +3690,7 @@ mod tests {
 
     #[test]
     fn test_determine_action_timestamp_comparison() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let existing = make_issue_at("bd-1", "Existing", fixed_time(100));
         storage.create_issue(&existing, "test").unwrap();
 
@@ -3730,7 +3730,7 @@ mod tests {
 
     #[test]
     fn test_import_prefix_mismatch_error() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3745,7 +3745,7 @@ mod tests {
 
     #[test]
     fn test_import_duplicate_external_ref_errors() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3768,7 +3768,7 @@ mod tests {
 
     #[test]
     fn test_import_duplicate_external_ref_clears_and_inserts() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("issues.jsonl");
 
@@ -3800,7 +3800,7 @@ mod tests {
 
     #[test]
     fn test_export_deterministic_order() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3825,7 +3825,7 @@ mod tests {
 
     #[test]
     fn test_finalize_export_updates_metadata_and_clears_dirty() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let output_path = temp_dir.path().join("issues.jsonl");
 
@@ -3854,7 +3854,7 @@ mod tests {
 
     #[test]
     fn test_export_policy_strict_fails_on_write_error() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let issue1 = make_test_issue("bd-001", "First");
         let issue2 = make_test_issue("bd-002", "Second");
         storage.create_issue(&issue1, "test").unwrap();
@@ -3867,7 +3867,7 @@ mod tests {
 
     #[test]
     fn test_export_policy_best_effort_skips_write_error() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let issue1 = make_test_issue("bd-001", "First");
         let issue2 = make_test_issue("bd-002", "Second");
         storage.create_issue(&issue1, "test").unwrap();
@@ -3886,7 +3886,7 @@ mod tests {
 
     #[test]
     fn test_export_policy_partial_collects_write_error() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let issue1 = make_test_issue("bd-001", "First");
         let issue2 = make_test_issue("bd-002", "Second");
         storage.create_issue(&issue1, "test").unwrap();
@@ -3903,7 +3903,7 @@ mod tests {
 
     #[test]
     fn test_export_policy_required_core_fails_on_issue_error() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let issue1 = make_test_issue("bd-001", "First");
         let issue2 = make_test_issue("bd-002", "Second");
         storage.create_issue(&issue1, "test").unwrap();
@@ -3920,7 +3920,7 @@ mod tests {
         // This test verifies that RequiredCore policy exports all issues successfully
         // and would tolerate non-core errors (Label, Dependency, Comment) if they occurred.
         // The test doesn't generate non-core errors since the setup has no labels/deps.
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let issue1 = make_test_issue("bd-001", "First");
         let issue2 = make_test_issue("bd-002", "Second");
         storage.create_issue(&issue1, "test").unwrap();
@@ -4098,7 +4098,7 @@ mod tests {
         std::fs::create_dir_all(&beads_dir).unwrap();
         let jsonl_path = beads_dir.join("issues.jsonl");
 
-        let storage = SqliteStorage::open_memory().unwrap();
+        let storage = PgStorage::open_memory().unwrap();
         let config = ExportConfig {
             beads_dir: Some(beads_dir),
             ..Default::default()

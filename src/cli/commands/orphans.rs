@@ -52,11 +52,11 @@ pub fn execute(
     };
 
     // Try to open storage - return empty if not found
-    let Ok(storage_ctx) = config::open_storage_with_cli(&beads_dir, cli) else {
+    let Ok(mut storage_ctx) = config::open_storage_with_cli(&beads_dir, cli) else {
         output_empty(ctx.is_json() || args.robot, ctx);
         return Ok(());
     };
-    let storage = &storage_ctx.storage;
+    let storage = &mut storage_ctx.storage;
 
     // Get issue prefix from config
     let config_layer = config::load_config(&beads_dir, Some(storage), cli)?;

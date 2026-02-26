@@ -7,7 +7,7 @@ use crate::config;
 use crate::error::{BeadsError, Result};
 use crate::model::{Issue, IssueType, Status};
 use crate::output::OutputContext;
-use crate::storage::{ListFilters, SqliteStorage};
+use crate::storage::{ListFilters, PgStorage};
 use crate::util::id::{IdResolver, ResolverConfig};
 use rich_rust::prelude::*;
 use serde::Serialize;
@@ -85,8 +85,8 @@ pub fn execute(
     ctx: &OutputContext,
 ) -> Result<()> {
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
-    let storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let storage = &storage_ctx.storage;
+    let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
+    let storage = &mut storage_ctx.storage;
 
     let issues = if args.ids.is_empty() {
         let filters = build_filters(args)?;
@@ -260,7 +260,7 @@ fn build_filters(args: &LintArgs) -> Result<ListFilters> {
 }
 
 fn resolve_issues(
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     beads_dir: &Path,
     args: &LintArgs,
     cli: &config::CliOverrides,
@@ -269,12 +269,15 @@ fn resolve_issues(
     let id_config = config::id_config_from_layer(&config_layer);
     let resolver = IdResolver::new(ResolverConfig::with_prefix(id_config.prefix));
 
+    let all_ids = storage.get_all_ids()?;
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
+
     let mut issues = Vec::new();
     for id_input in &args.ids {
         let resolution = resolver.resolve(
             id_input,
-            |id| storage.id_exists(id).unwrap_or(false),
-            |hash| storage.find_ids_by_hash(hash).unwrap_or_default(),
+            |id| id_set.contains(id),
+            |hash| crate::util::id::find_matching_ids(&all_ids, hash),
         )?;
 
         match storage.get_issue(&resolution.id)? {

@@ -5,7 +5,7 @@ use crate::config;
 use crate::error::Result;
 use crate::model::{EpicStatus, IssueType, Status};
 use crate::output::{OutputContext, OutputMode};
-use crate::storage::{IssueUpdate, ListFilters, SqliteStorage};
+use crate::storage::{IssueUpdate, ListFilters, PgStorage};
 use chrono::Utc;
 use crossterm::style::Stylize;
 use rich_rust::prelude::*;
@@ -36,8 +36,8 @@ fn execute_status(
     ctx: &OutputContext,
 ) -> Result<()> {
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
-    let storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let storage = &storage_ctx.storage;
+    let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
+    let storage = &mut storage_ctx.storage;
     let config_layer = config::load_config(&beads_dir, Some(storage), cli)?;
     let use_color = config::should_use_color(&config_layer);
 
@@ -85,7 +85,7 @@ fn execute_close_eligible(
 ) -> Result<()> {
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let actor = config::resolve_actor(&config_layer);
 
     let storage = &mut storage_ctx.storage;
@@ -157,7 +157,7 @@ fn execute_close_eligible(
     Ok(())
 }
 
-fn load_epic_statuses(storage: &SqliteStorage) -> Result<Vec<EpicStatus>> {
+fn load_epic_statuses(storage: &mut PgStorage) -> Result<Vec<EpicStatus>> {
     let filters = ListFilters {
         types: Some(vec![IssueType::Epic]),
         include_closed: false,
@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn epic_status_tracks_children_and_eligibility() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let epic = base_issue("bd-epic-1", "Epic", IssueType::Epic, Status::Open);
         let task1 = base_issue("bd-task-1", "Task 1", IssueType::Task, Status::Open);
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn epic_status_childless_epic_not_eligible() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
         let epic = base_issue("bd-epic-2", "Childless", IssueType::Epic, Status::Open);
         storage.create_issue(&epic, "tester").unwrap();
 

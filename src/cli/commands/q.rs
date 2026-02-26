@@ -35,7 +35,7 @@ pub fn execute(args: QuickArgs, cli: &config::CliOverrides, ctx: &OutputContext)
 
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let id_config = config::id_config_from_layer(&layer);
     let default_priority = config::default_priority_from_layer(&layer)?;
     let default_issue_type = config::default_issue_type_from_layer(&layer)?;
@@ -57,8 +57,10 @@ pub fn execute(args: QuickArgs, cli: &config::CliOverrides, ctx: &OutputContext)
     let now = Utc::now();
     let count = storage.count_issues()?;
 
+    let all_ids = storage.get_all_ids()?;
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
     let id = id_gen.generate(&title, None, None, now, count, |candidate| {
-        storage.id_exists(candidate).unwrap_or(false)
+        id_set.contains(candidate)
     });
 
     let mut valid_labels = Vec::new();

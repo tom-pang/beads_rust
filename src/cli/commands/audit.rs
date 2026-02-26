@@ -144,7 +144,7 @@ fn execute_log(
     _json: bool,
     ctx: &OutputContext,
 ) -> Result<()> {
-    let storage_ctx = config::open_storage_with_cli(beads_dir, cli)?;
+    let mut storage_ctx = config::open_storage_with_cli(beads_dir, cli)?;
     let issue_id = &args.id;
     let events = storage_ctx.storage.get_events(issue_id, 0)?;
 
@@ -173,7 +173,7 @@ fn execute_summary(
     _json: bool,
     ctx: &OutputContext,
 ) -> Result<()> {
-    let storage_ctx = config::open_storage_with_cli(beads_dir, cli)?;
+    let mut storage_ctx = config::open_storage_with_cli(beads_dir, cli)?;
     let events = storage_ctx.storage.get_all_events(0)?;
 
     let cutoff = Utc::now() - chrono::Duration::days(i64::from(args.days));

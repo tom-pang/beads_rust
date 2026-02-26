@@ -31,8 +31,8 @@ pub fn execute(
     tracing::info!("Fetching blocked issues from cache");
 
     let beads_dir = discover_beads_dir(None)?;
-    let storage_ctx = open_storage_with_cli(&beads_dir, overrides)?;
-    let storage = &storage_ctx.storage;
+    let mut storage_ctx = open_storage_with_cli(&beads_dir, overrides)?;
+    let storage = &mut storage_ctx.storage;
 
     let config_layer = load_config(&beads_dir, Some(storage), overrides)?;
     let external_db_paths = external_project_db_paths(&config_layer, &beads_dir);
@@ -230,7 +230,7 @@ fn filter_by_priority(issues: &mut Vec<BlockedIssue>, priorities: &[String]) -> 
 
 fn filter_by_labels(
     issues: &mut Vec<BlockedIssue>,
-    storage: &crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     labels: &[String],
 ) -> Result<()> {
     let mut filtered = Vec::with_capacity(issues.len());
@@ -252,7 +252,7 @@ fn filter_by_labels(
 fn print_text_output(
     blocked_issues: &[BlockedIssue],
     verbose: bool,
-    storage: &crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     max_width: usize,
 ) {
     use crate::format::truncate_title;
@@ -329,7 +329,7 @@ fn blocker_id_from_ref(blocker_ref: &str) -> &str {
 fn render_blocked_rich(
     blocked_issues: &[BlockedIssue],
     verbose: bool,
-    storage: &crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     max_width: usize,
 ) {
     use crate::format::truncate_title;

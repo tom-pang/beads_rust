@@ -54,7 +54,7 @@ pub fn execute(
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
 
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let actor = config::resolve_actor(&config_layer);
     let id_config = config::id_config_from_layer(&config_layer);
     let resolver = IdResolver::new(ResolverConfig::with_prefix(id_config.prefix));
@@ -129,7 +129,7 @@ pub fn execute(
         if let Some(ref reason) = args.reason {
             let comment_text = format!("Reopened: {reason}");
             tracing::debug!(id = %id, "Adding reopen comment");
-            storage.add_comment(id, &actor, &comment_text)?;
+            storage.add_comment(id, &actor, &comment_text, &actor)?;
         }
 
         // Update last touched

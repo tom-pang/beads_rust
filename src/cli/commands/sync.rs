@@ -108,7 +108,7 @@ pub fn execute(
 
     // Handle --status flag
     if args.status {
-        return execute_status(&storage, &path_policy, use_json, ctx);
+        return execute_status(&mut storage, &path_policy, use_json, ctx);
     }
 
     // Validate mutually exclusive modes
@@ -273,7 +273,7 @@ fn contains_git_dir(path: &Path) -> bool {
 
 /// Execute the --status subcommand.
 fn execute_status(
-    storage: &crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     path_policy: &SyncPathPolicy,
     use_json: bool,
     ctx: &OutputContext,
@@ -473,7 +473,7 @@ fn render_status_rich(status: &SyncStatus, ctx: &OutputContext) {
 /// Execute the --flush-only (export) operation.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn execute_flush(
-    storage: &mut crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     _beads_dir: &Path,
     path_policy: &SyncPathPolicy,
     args: &SyncArgs,
@@ -850,7 +850,7 @@ fn should_show_progress(json: bool, quiet: bool) -> bool {
 /// Execute the --import-only operation.
 #[allow(clippy::too_many_lines)]
 fn execute_import(
-    storage: &mut crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     path_policy: &SyncPathPolicy,
     args: &SyncArgs,
     use_json: bool,
@@ -1147,7 +1147,7 @@ fn detect_prefix_from_jsonl(jsonl_path: &Path) -> Option<String> {
 /// Execute the --merge operation.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn execute_merge(
-    storage: &mut crate::storage::SqliteStorage,
+    storage: &mut crate::storage::PgStorage,
     path_policy: &SyncPathPolicy,
     args: &SyncArgs,
     use_json: bool,
@@ -1237,7 +1237,7 @@ fn execute_merge(
     // Apply updates/creates (upsert)
     // We need to retrieve the actual Issue objects to upsert.
     for issue in &report.kept {
-        storage.upsert_issue_for_import(issue)?;
+        storage.upsert_issue_for_import(issue, "sync")?;
         storage.sync_labels_for_import(&issue.id, &issue.labels)?;
         storage.sync_dependencies_for_import(&issue.id, &issue.dependencies)?;
         storage.sync_comments_for_import(&issue.id, &issue.comments)?;
@@ -1401,7 +1401,7 @@ fn render_merge_result_rich(report: &crate::sync::MergeReport, ctx: &OutputConte
 #[cfg(test)]
 mod tests {
     use crate::model::{Issue, IssueType, Priority, Status};
-    use crate::storage::SqliteStorage;
+    use crate::storage::PgStorage;
     use chrono::Utc;
     use tempfile::TempDir;
 
@@ -1451,7 +1451,7 @@ mod tests {
 
     #[test]
     fn test_sync_status_empty_db() {
-        let storage = SqliteStorage::open_memory().unwrap();
+        let storage = PgStorage::open_memory().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let _jsonl_path = temp_dir.path().join("issues.jsonl");
 
@@ -1462,7 +1462,7 @@ mod tests {
 
     #[test]
     fn test_sync_status_with_dirty_issues() {
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue = make_test_issue("bd-test", "Test issue");
         storage.create_issue(&issue, "test").unwrap();

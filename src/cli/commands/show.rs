@@ -20,8 +20,8 @@ pub fn execute(
     outer_ctx: &OutputContext,
 ) -> Result<()> {
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
-    let storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
-    let storage = &storage_ctx.storage;
+    let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
+    let storage = &mut storage_ctx.storage;
 
     let mut target_ids = args.ids.clone();
     if target_ids.is_empty() {
@@ -43,16 +43,19 @@ pub fn execute(
     let quiet = cli.quiet.unwrap_or(false);
     let ctx = OutputContext::from_output_format(output_format, quiet, !use_color);
 
+    let all_ids = storage.get_all_ids()?;
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
+
     let mut details_list = Vec::new();
     for id_input in target_ids {
         let resolution = resolver.resolve(
             &id_input,
-            |id| storage.id_exists(id).unwrap_or(false),
-            |hash| storage.find_ids_by_hash(hash).unwrap_or_default(),
+            |id| id_set.contains(id),
+            |hash| crate::util::id::find_matching_ids(&all_ids, hash),
         )?;
 
         // Fetch full details including comments and events
-        if let Some(details) = storage.get_issue_details(&resolution.id, true, false, 10)? {
+        if let Some(details) = storage.get_issue_details(&resolution.id)? {
             details_list.push(details);
         } else {
             return Err(BeadsError::IssueNotFound { id: resolution.id });
@@ -240,7 +243,7 @@ mod tests {
     use super::format_issue_details;
     use crate::format::{IssueDetails, IssueWithDependencyMetadata};
     use crate::model::{Comment, Issue, IssueType, Priority, Status};
-    use crate::storage::SqliteStorage;
+    use crate::storage::PgStorage;
     use crate::util::id::{IdResolver, ResolverConfig};
     use chrono::{TimeZone, Utc};
     use tracing::info;
@@ -297,7 +300,7 @@ mod tests {
     fn test_show_retrieves_issue_by_id() {
         init_logging();
         info!("test_show_retrieves_issue_by_id: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue = make_test_issue("bd-001", "Test Issue");
         storage.create_issue(&issue, "tester").unwrap();
@@ -314,7 +317,7 @@ mod tests {
     fn test_show_returns_none_for_missing_id() {
         init_logging();
         info!("test_show_returns_none_for_missing_id: starting");
-        let storage = SqliteStorage::open_memory().unwrap();
+        let storage = PgStorage::open_memory().unwrap();
 
         let retrieved = storage.get_issue("nonexistent").unwrap();
         assert!(retrieved.is_none());
@@ -325,7 +328,7 @@ mod tests {
     fn test_show_multiple_issues() {
         init_logging();
         info!("test_show_multiple_issues: starting");
-        let mut storage = SqliteStorage::open_memory().unwrap();
+        let mut storage = PgStorage::open_memory().unwrap();
 
         let issue1 = make_test_issue("bd-001", "First Issue");
         let issue2 = make_test_issue("bd-002", "Second Issue");

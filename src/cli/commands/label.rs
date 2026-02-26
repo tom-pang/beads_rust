@@ -6,11 +6,11 @@ use crate::cli::{LabelAddArgs, LabelCommands, LabelListArgs, LabelRemoveArgs, La
 use crate::config;
 use crate::error::{BeadsError, Result};
 use crate::output::{OutputContext, OutputMode};
-use crate::storage::SqliteStorage;
+use crate::storage::PgStorage;
 use crate::util::id::{IdResolver, ResolverConfig, find_matching_ids};
 use rich_rust::prelude::*;
 use serde::Serialize;
-use tracing::{debug, info};
+use tracing::info;
 
 /// Execute the label command.
 ///
@@ -26,7 +26,7 @@ pub fn execute(
     let beads_dir = config::discover_beads_dir_with_cli(cli)?;
     let mut storage_ctx = config::open_storage_with_cli(&beads_dir, cli)?;
 
-    let config_layer = config::load_config(&beads_dir, Some(&storage_ctx.storage), cli)?;
+    let config_layer = config::load_config(&beads_dir, Some(&mut storage_ctx.storage), cli)?;
     let id_config = config::id_config_from_layer(&config_layer);
     let resolver = IdResolver::new(ResolverConfig::with_prefix(id_config.prefix));
     let all_ids = storage_ctx.storage.get_all_ids()?;
@@ -129,7 +129,7 @@ fn parse_issues_and_label(
 
 fn label_add(
     args: &LabelAddArgs,
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     actor: &str,
@@ -147,16 +147,12 @@ fn label_add(
 
         info!(issue_id = %issue_id, label = %label, "Adding label");
 
-        let added = storage.add_label(&issue_id, &label, actor)?;
+        storage.add_label(&issue_id, &label, actor)?;
 
-        debug!(already_exists = !added, "Label status check");
-
-        if added {
-            info!(issue_id = %issue_id, label = %label, "Label added");
-        }
+        info!(issue_id = %issue_id, label = %label, "Label added");
 
         results.push(LabelActionResult {
-            status: if added { "added" } else { "exists" }.to_string(),
+            status: "added".to_string(),
             issue_id: issue_id.clone(),
             label: label.clone(),
         });
@@ -187,7 +183,7 @@ fn label_add(
 
 fn label_remove(
     args: &LabelRemoveArgs,
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     actor: &str,
@@ -203,10 +199,10 @@ fn label_remove(
 
         info!(issue_id = %issue_id, label = %label, "Removing label");
 
-        let removed = storage.remove_label(&issue_id, &label, actor)?;
+        storage.remove_label(&issue_id, &label, actor)?;
 
         results.push(LabelActionResult {
-            status: if removed { "removed" } else { "not_found" }.to_string(),
+            status: "removed".to_string(),
             issue_id: issue_id.clone(),
             label: label.clone(),
         });
@@ -237,7 +233,7 @@ fn label_remove(
 
 fn label_list(
     args: &LabelListArgs,
-    storage: &SqliteStorage,
+    storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     _json: bool,
@@ -282,7 +278,7 @@ fn label_list(
     Ok(())
 }
 
-fn label_list_all(storage: &SqliteStorage, _json: bool, ctx: &OutputContext) -> Result<()> {
+fn label_list_all(storage: &mut PgStorage, _json: bool, ctx: &OutputContext) -> Result<()> {
     let labels_with_counts = storage.get_unique_labels_with_counts()?;
 
     let label_counts: Vec<LabelCount> = labels_with_counts
@@ -316,7 +312,7 @@ fn label_list_all(storage: &SqliteStorage, _json: bool, ctx: &OutputContext) -> 
 
 fn label_rename(
     args: &LabelRenameArgs,
-    storage: &mut SqliteStorage,
+    storage: &mut PgStorage,
     actor: &str,
     _json: bool,
     ctx: &OutputContext,
@@ -370,15 +366,16 @@ fn label_rename(
 }
 
 fn resolve_issue_id(
-    storage: &SqliteStorage,
+    _storage: &mut PgStorage,
     resolver: &IdResolver,
     all_ids: &[String],
     input: &str,
 ) -> Result<String> {
+    let id_set: std::collections::HashSet<&str> = all_ids.iter().map(String::as_str).collect();
     resolver
         .resolve(
             input,
-            |id| storage.id_exists(id).unwrap_or(false),
+            |id| id_set.contains(id),
             |hash| find_matching_ids(all_ids, hash),
         )
         .map(|resolved| resolved.id)
